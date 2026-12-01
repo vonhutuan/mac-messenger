@@ -8,13 +8,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var cleanModeMenuItem: NSMenuItem?
     private var statusCleanModeMenuItem: NSMenuItem?
     private var alwaysOnTopMenuItem: NSMenuItem?
+    private var appNapActivity: NSObjectProtocol?
     private var isQuitting = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Keep background WebSockets and notification timers alive without preventing system sleep.
+        appNapActivity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+            reason: "Keep Facebook Messenger real-time connection and notifications active"
+        )
         setupMainMenu()
         setupWindow()
         setupStatusItem()
         setupNotifications()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let activity = appNapActivity {
+            ProcessInfo.processInfo.endActivity(activity)
+            appNapActivity = nil
+        }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -185,6 +198,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         viewMenu.addItem(.separator())
         viewMenu.addItem(NSMenuItem(title: "Send Test Notification", action: #selector(sendTestNotification), keyEquivalent: ""))
         viewMenu.addItem(NSMenuItem(title: "Copy Unread Debug Info", action: #selector(copyDebugInfo), keyEquivalent: ""))
+        viewMenu.addItem(.separator())
+        viewMenu.addItem(NSMenuItem(title: "Clear Cache & Reload", action: #selector(clearCacheAndReload), keyEquivalent: ""))
+        viewMenu.addItem(NSMenuItem(title: "Reset Session (Sign Out)…", action: #selector(resetSession), keyEquivalent: ""))
         viewMenuItem.submenu = viewMenu
         mainMenu.addItem(viewMenuItem)
 
@@ -246,5 +262,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func copyDebugInfo() {
         webViewController.copyDebugInfoToPasteboard()
+    }
+
+    @objc private func clearCacheAndReload() {
+        webViewController.clearCacheAndReload()
+    }
+
+    @objc private func resetSession() {
+        let alert = NSAlert()
+        alert.messageText = "Reset Session & Sign Out?"
+        alert.informativeText = "This clears all cookies, cached data, and local Messenger databases. You will need to sign in to Facebook again."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Reset Session")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn {
+            webViewController.resetAllSessionData()
+        }
     }
 }

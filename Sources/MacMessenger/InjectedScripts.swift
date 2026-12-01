@@ -137,11 +137,65 @@ enum InjectedScripts {
         window.__macMessengerUnreadInstalled = true;
 
         let lastReportedCount = -1;
+        let lastHealthStatus = "";
         let baselineReady = false;
         let firstThreadsSeenAt = 0;
         let lastScrollTs = 0;
         const knownThreads = new Map(); // threadKey -> { name, preview, isUnread, href }
         let domNotifCounter = 1;
+
+        function isUserActivelyTyping() {
+            const active = document.activeElement;
+            if (!active) return false;
+            const tag = (active.tagName || "").toLowerCase();
+            if (tag === "input" || tag === "textarea") {
+                return Boolean((active.value || "").trim().length > 0);
+            }
+            if (active.isContentEditable) {
+                return Boolean((active.textContent || "").trim().length > 0);
+            }
+            return false;
+        }
+
+        function detectMessengerErrorState(threadsCount) {
+            if (!window.location.pathname.startsWith("/messages")) return null;
+            if (threadsCount > 0) return null;
+            if (!document.body) return null;
+
+            const text = (document.body.textContent || "");
+            if (text.includes("Couldn't load chats") || text.includes("Reload this page to see your chats")) {
+                return "couldnt_load_chats";
+            }
+            return null;
+        }
+
+        function reportHealth(status, reason) {
+            if (status === "healthy" && lastHealthStatus === "healthy") return;
+            lastHealthStatus = status;
+            try {
+                if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.messengerHealth) {
+                    window.webkit.messageHandlers.messengerHealth.postMessage({
+                        status: status,
+                        reason: reason || "",
+                        typing: isUserActivelyTyping()
+                    });
+                }
+            } catch (_) {}
+        }
+
+        window.__macMessengerCheckHealthNow = function() {
+            const threads = scanThreads();
+            const err = detectMessengerErrorState(threads.length);
+            if (err) {
+                reportHealth("error", err);
+                return { healthy: false, reason: err, typing: isUserActivelyTyping() };
+            }
+            if (threads.length > 0) {
+                reportHealth("healthy", "");
+                return { healthy: true, reason: "", typing: isUserActivelyTyping() };
+            }
+            return { healthy: true, reason: "loading_or_login", typing: isUserActivelyTyping() };
+        };
 
         window.addEventListener("scroll", function() {
             lastScrollTs = Date.now();
@@ -297,6 +351,13 @@ enum InjectedScripts {
             const titleCount = parseTitleUnreadCount();
             const bannerCount = parseBannerUnreadCount();
             const threads = scanThreads();
+
+            const errorReason = detectMessengerErrorState(threads.length);
+            if (errorReason) {
+                reportHealth("error", errorReason);
+            } else if (threads.length > 0) {
+                reportHealth("healthy", "");
+            }
 
             let sidebarUnreadCount = 0;
             for (const t of threads) {

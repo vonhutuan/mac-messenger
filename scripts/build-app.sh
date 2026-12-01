@@ -46,6 +46,7 @@ swiftc $SWIFT_OPT_FLAG \
     -framework WebKit \
     -framework UserNotifications \
     -framework AVFoundation \
+    -framework Network \
     -o "$BIN_PATH"
 
 echo "==> Packaging $APP_BUNDLE..."

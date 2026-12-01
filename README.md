@@ -10,7 +10,8 @@ A lightweight, native macOS `WKWebView` wrapper for Facebook Messenger (`faceboo
   - Opens Messenger's call popups (`window.open`) in a real child `NSWindow` / `WKWebView` preserving `window.opener` and WebRTC sessions.
   - Handles macOS microphone and camera permission prompts (`AVCaptureDevice` + `WKUIDelegate`).
 - **Clean Messenger Mode:** Optional CSS toggle (**View → Hide Facebook Top Bar**, `⌘B`) that hides Facebook's top navigation bar on `/messages` pages.
-- **Dock Unread Badge & Menu Bar Icon:** Watches unread message counts and keeps running silently in the background when you close the main window (`⌘W`).
+- **Dock Unread Badge & Menu Bar Icon:** Watches Messenger-specific unread counts and keeps running silently in the background when you close the main window (`⌘W`).
+- **Connection Resilience:** Prevents macOS App Nap from suspending background WebSockets, recovers automatically from WebKit process terminations, sleep/wake disconnects, network switches, and Facebook's `"Couldn't load chats"` fallback screen (without interrupting active calls or typing). Also includes **View → Clear Cache & Reload** and **Reset Session**.
 - **Native Attachments & Links:** Supports `NSOpenPanel` file uploads, `WKDownload` downloads into `~/Downloads`, and opens outbound links in your default browser.
 
 ## Requirements
