@@ -1,9 +1,15 @@
 import Foundation
 
 enum InjectedScripts {
-    /// Desktop macOS Safari User-Agent so Facebook enables WebRTC voice/video calling.
-    static let safariUserAgent =
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15"
+    /// Matches the Mac's actual installed Safari version so Meta serves a JS bundle
+    /// compatible with the host macOS WebKit engine (e.g. Safari 17.6 on macOS 12.7.6).
+    static let safariUserAgent: String = {
+        let safariPlistURL = URL(fileURLWithPath: "/Applications/Safari.app/Contents/Info.plist")
+        let plistVersion = (NSDictionary(contentsOf: safariPlistURL)?["CFBundleShortVersionString"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let version = (plistVersion?.isEmpty == false) ? plistVersion! : "17.6"
+        return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(version) Safari/605.1.15"
+    }()
 
     /// Shims `window.Notification` and `navigator.permissions.query({ name: 'notifications' })`
     /// (not natively exposed in WKWebView) and forwards notifications to Swift (`messengerNotification`).

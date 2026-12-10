@@ -9,7 +9,7 @@ final class MessengerWebViewController: NSViewController,
     WKScriptMessageHandler,
     WKDownloadDelegate
 {
-    static let messengerURL = URL(string: "https://www.facebook.com/messages/t/")!
+    static let messengerURL = URL(string: "https://www.facebook.com/messages/")!
 
     private(set) var webView: WKWebView!
     private var popupControllers: [PopupWindowController] = []
