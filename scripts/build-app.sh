@@ -12,6 +12,7 @@ APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
 INSTALL_TO_APPS=false
 UNIVERSAL=false
 CREATE_ZIP=false
+CREATE_DMG=false
 
 for arg in "$@"; do
     case "$arg" in
@@ -27,9 +28,12 @@ for arg in "$@"; do
         --zip)
             CREATE_ZIP=true
             ;;
+        --dmg)
+            CREATE_DMG=true
+            ;;
         *)
             echo "Unknown argument: $arg" >&2
-            echo "Usage: $0 [--debug] [--universal] [--zip] [--install]" >&2
+            echo "Usage: $0 [--debug] [--universal] [--zip] [--dmg] [--install]" >&2
             exit 1
             ;;
     esac
@@ -88,16 +92,35 @@ codesign --force --deep --sign - "$APP_BUNDLE"
 
 echo "==> Done: $APP_BUNDLE"
 
+ARTIFACT_SUFFIX="universal"
+if [[ "$UNIVERSAL" != "true" ]]; then
+    ARTIFACT_SUFFIX="$(uname -m)"
+fi
+
 if [[ "$CREATE_ZIP" == "true" ]]; then
-    ZIP_SUFFIX="universal"
-    if [[ "$UNIVERSAL" != "true" ]]; then
-        ZIP_SUFFIX="$(uname -m)"
-    fi
-    ZIP_PATH="$DIST_DIR/${APP_NAME}-${ZIP_SUFFIX}.zip"
+    ZIP_PATH="$DIST_DIR/${APP_NAME}-${ARTIFACT_SUFFIX}.zip"
     rm -f "$ZIP_PATH"
     echo "==> Creating archive $ZIP_PATH..."
     ditto -c -k --keepParent "$APP_BUNDLE" "$ZIP_PATH"
     echo "==> Archive ready: $ZIP_PATH"
+fi
+
+if [[ "$CREATE_DMG" == "true" ]]; then
+    DMG_PATH="$DIST_DIR/${APP_NAME}-${ARTIFACT_SUFFIX}.dmg"
+    DMG_STAGE="$ROOT_DIR/.build/dmg-stage"
+    rm -rf "$DMG_STAGE" "$DMG_PATH"
+    mkdir -p "$DMG_STAGE"
+    cp -R "$APP_BUNDLE" "$DMG_STAGE/$APP_NAME.app"
+    ln -s /Applications "$DMG_STAGE/Applications"
+    echo "==> Creating disk image $DMG_PATH..."
+    hdiutil create \
+        -volname "$APP_NAME" \
+        -srcfolder "$DMG_STAGE" \
+        -ov \
+        -format UDZO \
+        "$DMG_PATH"
+    rm -rf "$DMG_STAGE"
+    echo "==> Disk image ready: $DMG_PATH"
 fi
 
 if [[ "$INSTALL_TO_APPS" == "true" ]]; then

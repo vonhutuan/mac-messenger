@@ -1,0 +1,81 @@
+name: Build & Release MacMessenger
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional release tag (e.g. v1.0.0) to publish'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-15-intel
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show toolchain info
+        run: |
+          sw_vers
+          xcode-select -p
+          swift --version
+
+      - name: Build universal MacMessenger (.app, .zip, .dmg)
+        run: |
+          chmod +x scripts/build-app.sh scripts/generate-icon.swift
+          ./scripts/build-app.sh --universal --zip --dmg
+
+      - name: Verify universal binary and bundle
+        run: |
+          lipo -info dist/MacMessenger.app/Contents/MacOS/MacMessenger
+          otool -arch x86_64 -l dist/MacMessenger.app/Contents/MacOS/MacMessenger | grep -A 3 LC_BUILD_VERSION
+          otool -arch arm64 -l dist/MacMessenger.app/Contents/MacOS/MacMessenger | grep -A 3 LC_BUILD_VERSION
+          plutil -lint dist/MacMessenger.app/Contents/Info.plist
+          codesign --verify --deep --strict dist/MacMessenger.app
+          ls -lh dist/MacMessenger-universal.dmg dist/MacMessenger-universal.zip
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: MacMessenger-universal
+          path: |
+            dist/MacMessenger-universal.dmg
+            dist/MacMessenger-universal.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
+        run: |
+          NOTES=$(cat <<'EOF'
+          ## MacMessenger (Universal — Intel & Apple Silicon, macOS 12+)
+
+          ### Install
+          1. Download **`MacMessenger-universal.dmg`** (or `.zip`), open it, and drag **MacMessenger.app** into **Applications**.
+          2. Because this app is ad-hoc signed (not Apple-notarized), clear the macOS Gatekeeper quarantine flag once in Terminal:
+             ```bash
+             xattr -dr com.apple.quarantine /Applications/MacMessenger.app
+             ```
+          3. Launch **MacMessenger** from Applications, and enable notifications in **System Settings / System Preferences → Notifications → MacMessenger**.
+          EOF
+          )
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" \
+              dist/MacMessenger-universal.dmg \
+              dist/MacMessenger-universal.zip \
+              --clobber
+          else
+            gh release create "$RELEASE_TAG" \
+              dist/MacMessenger-universal.dmg \
+              dist/MacMessenger-universal.zip \
+              --title "MacMessenger $RELEASE_TAG" \
+              --notes "$NOTES"
+          fi
