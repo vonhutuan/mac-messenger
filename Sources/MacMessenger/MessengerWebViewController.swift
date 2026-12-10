@@ -87,9 +87,11 @@ final class MessengerWebViewController: NSViewController,
         webView.allowsBackForwardNavigationGestures = true
         webView.uiDelegate = self
         webView.navigationDelegate = self
+        #if compiler(>=5.8)
         if #available(macOS 13.3, *) {
             webView.isInspectable = true
         }
+        #endif
 
         self.view = webView
     }

@@ -6,9 +6,12 @@ cd "$ROOT_DIR"
 
 APP_NAME="MacMessenger"
 BUILD_CONFIG="${BUILD_CONFIG:-release}"
+MIN_MACOS="12.0"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
 INSTALL_TO_APPS=false
+UNIVERSAL=false
+CREATE_ZIP=false
 
 for arg in "$@"; do
     case "$arg" in
@@ -18,36 +21,56 @@ for arg in "$@"; do
         --debug)
             BUILD_CONFIG="debug"
             ;;
+        --universal)
+            UNIVERSAL=true
+            ;;
+        --zip)
+            CREATE_ZIP=true
+            ;;
         *)
             echo "Unknown argument: $arg" >&2
-            echo "Usage: $0 [--debug] [--install]" >&2
+            echo "Usage: $0 [--debug] [--universal] [--zip] [--install]" >&2
             exit 1
             ;;
     esac
 done
 
-ARCH="$(uname -m)"
 SWIFT_OPT_FLAG="-O"
 if [[ "$BUILD_CONFIG" == "debug" ]]; then
     SWIFT_OPT_FLAG="-Onone -g"
 fi
 
-echo "==> Building $APP_NAME ($BUILD_CONFIG, $ARCH)..."
 mkdir -p "$ROOT_DIR/.build/$BUILD_CONFIG"
 BIN_PATH="$ROOT_DIR/.build/$BUILD_CONFIG/$APP_NAME"
 
-# Compile directly with swiftc for fast, reliable builds with Command Line Tools
-# shellcheck disable=SC2086
-swiftc $SWIFT_OPT_FLAG \
-    -parse-as-library \
-    -target "${ARCH}-apple-macosx13.0" \
-    "$ROOT_DIR"/Sources/MacMessenger/*.swift \
-    -framework AppKit \
-    -framework WebKit \
-    -framework UserNotifications \
-    -framework AVFoundation \
-    -framework Network \
-    -o "$BIN_PATH"
+compile_arch() {
+    local arch="$1"
+    local out="$2"
+    echo "==> Compiling $APP_NAME ($BUILD_CONFIG, $arch, macOS ${MIN_MACOS}+)..."
+    # shellcheck disable=SC2086
+    swiftc $SWIFT_OPT_FLAG \
+        -parse-as-library \
+        -target "${arch}-apple-macosx${MIN_MACOS}" \
+        "$ROOT_DIR"/Sources/MacMessenger/*.swift \
+        -framework AppKit \
+        -framework WebKit \
+        -framework UserNotifications \
+        -framework AVFoundation \
+        -framework Network \
+        -o "$out"
+}
+
+if [[ "$UNIVERSAL" == "true" ]]; then
+    ARM_BIN="$ROOT_DIR/.build/$BUILD_CONFIG/${APP_NAME}-arm64"
+    X86_BIN="$ROOT_DIR/.build/$BUILD_CONFIG/${APP_NAME}-x86_64"
+    compile_arch "arm64" "$ARM_BIN"
+    compile_arch "x86_64" "$X86_BIN"
+    echo "==> Creating universal binary with lipo..."
+    lipo -create "$ARM_BIN" "$X86_BIN" -output "$BIN_PATH"
+else
+    ARCH="$(uname -m)"
+    compile_arch "$ARCH" "$BIN_PATH"
+fi
 
 echo "==> Packaging $APP_BUNDLE..."
 rm -rf "$APP_BUNDLE"
@@ -64,6 +87,18 @@ echo "==> Signing bundle (ad-hoc)..."
 codesign --force --deep --sign - "$APP_BUNDLE"
 
 echo "==> Done: $APP_BUNDLE"
+
+if [[ "$CREATE_ZIP" == "true" ]]; then
+    ZIP_SUFFIX="universal"
+    if [[ "$UNIVERSAL" != "true" ]]; then
+        ZIP_SUFFIX="$(uname -m)"
+    fi
+    ZIP_PATH="$DIST_DIR/${APP_NAME}-${ZIP_SUFFIX}.zip"
+    rm -f "$ZIP_PATH"
+    echo "==> Creating archive $ZIP_PATH..."
+    ditto -c -k --keepParent "$APP_BUNDLE" "$ZIP_PATH"
+    echo "==> Archive ready: $ZIP_PATH"
+fi
 
 if [[ "$INSTALL_TO_APPS" == "true" ]]; then
     echo "==> Installing to /Applications/$APP_NAME.app..."

@@ -68,10 +68,16 @@ final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate {
                 alert.informativeText = "Enable notifications for MacMessenger in System Settings → Notifications to receive message alerts."
                 alert.addButton(withTitle: "Open Notification Settings")
                 alert.addButton(withTitle: "Cancel")
-                if alert.runModal() == .alertFirstButtonReturn,
-                   let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")
-                {
-                    NSWorkspace.shared.open(url)
+                if alert.runModal() == .alertFirstButtonReturn {
+                    let prefsURLString: String
+                    if #available(macOS 13.0, *) {
+                        prefsURLString = "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
+                    } else {
+                        prefsURLString = "x-apple.systempreferences:com.apple.preference.notifications"
+                    }
+                    if let url = URL(string: prefsURLString) {
+                        NSWorkspace.shared.open(url)
+                    }
                 }
             case .notDetermined:
                 if let granted = try? await center.requestAuthorization(options: [.alert, .sound, .badge]), granted {

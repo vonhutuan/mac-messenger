@@ -16,7 +16,7 @@ A lightweight, native macOS `WKWebView` wrapper for Facebook Messenger (`faceboo
 
 ## Requirements
 
-- macOS 13+
+- macOS 12+ (Apple Silicon or Intel)
 - Apple Command Line Tools (`xcode-select --install`)
 
 ## Build & Run
