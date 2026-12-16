@@ -11,24 +11,23 @@ final class MessengerWebViewController: NSViewController,
 {
     static let messengerURL = URL(string: "https://www.facebook.com/messages/")!
 
+    private var containerView: NSView!
     private(set) var webView: WKWebView!
     private var popupControllers: [PopupWindowController] = []
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
 
-    // Resilience: sleep/wake, network monitoring, and rate-limited self-healing reloads
+    // Resilience: sleep/wake, network monitoring, and rate-limited self-healing recovery
     private let pathMonitor = NWPathMonitor()
     private let networkQueue = DispatchQueue(label: "com.local.macmessenger.network")
     private var isNetworkSatisfied = true
     private var hasSeenInitialNetworkState = false
-    private var needsReloadOnNetworkRecovery = false
-    private var sleepStartedAt: Date?
-    private var lastAutoReloadDate: Date = .distantPast
-    private var consecutiveAutoReloads = 0
-    private var pendingWakeCheckTask: Task<Void, Never>?
+    private var hasPendingFailedNavigation = false
+    private var lastAutoRecoveryDate: Date = .distantPast
+    private var consecutiveAutoRecoveries = 0
+    private var pendingHealthCheckTask: Task<Void, Never>?
 
-    private static let minAutoReloadInterval: TimeInterval = 30
-    private static let maxConsecutiveAutoReloads = 3
-    private static let longSleepReloadThreshold: TimeInterval = 30 * 60 // 30 minutes
+    private static let minAutoRecoveryInterval: TimeInterval = 30
+    private static let maxConsecutiveAutoRecoveries = 3
 
     var onUnreadCountChanged: ((Int) -> Void)?
 
@@ -48,6 +47,25 @@ final class MessengerWebViewController: NSViewController,
     }
 
     override func loadView() {
+        containerView = NSView(frame: NSRect(x: 0, y: 0, width: 1120, height: 760))
+        self.view = containerView
+        mountFreshWebView()
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        setupLifecycleObservers()
+        loadMessenger()
+    }
+
+    deinit {
+        pathMonitor.cancel()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
+
+    // MARK: - WebView Construction & Engine Restart
+
+    private func makeConfiguredWebView(pageZoom: CGFloat = 1.0) -> WKWebView {
         let contentController = WKUserContentController()
         contentController.add(self, name: "messengerNotification")
         contentController.add(self, name: "messengerUnread")
@@ -82,29 +100,70 @@ final class MessengerWebViewController: NSViewController,
         config.mediaTypesRequiringUserActionForPlayback = []
         config.defaultWebpagePreferences.allowsContentJavaScript = true
 
-        webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1120, height: 760), configuration: config)
-        webView.customUserAgent = InjectedScripts.safariUserAgent
-        webView.allowsBackForwardNavigationGestures = true
-        webView.uiDelegate = self
-        webView.navigationDelegate = self
+        let newWebView = WKWebView(frame: containerView.bounds, configuration: config)
+        newWebView.translatesAutoresizingMaskIntoConstraints = false
+        newWebView.customUserAgent = InjectedScripts.safariUserAgent
+        newWebView.allowsBackForwardNavigationGestures = true
+        newWebView.pageZoom = pageZoom
+        newWebView.uiDelegate = self
+        newWebView.navigationDelegate = self
         #if compiler(>=5.8)
         if #available(macOS 13.3, *) {
-            webView.isInspectable = true
+            newWebView.isInspectable = true
         }
         #endif
-
-        self.view = webView
+        return newWebView
     }
 
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        setupLifecycleObservers()
-        loadMessenger()
+    private func teardownCurrentWebView() {
+        guard let old = webView else { return }
+        let controller = old.configuration.userContentController
+        controller.removeScriptMessageHandler(forName: "messengerNotification")
+        controller.removeScriptMessageHandler(forName: "messengerUnread")
+        controller.removeScriptMessageHandler(forName: "messengerHealth")
+        controller.removeAllUserScripts()
+
+        old.stopLoading()
+        old.uiDelegate = nil
+        old.navigationDelegate = nil
+        old.loadHTMLString("", baseURL: nil)
+        old.removeFromSuperview()
+        webView = nil
     }
 
-    deinit {
-        pathMonitor.cancel()
-        NSWorkspace.shared.notificationCenter.removeObserver(self)
+    private func mountFreshWebView(pageZoom: CGFloat = 1.0) {
+        teardownCurrentWebView()
+
+        let fresh = makeConfiguredWebView(pageZoom: pageZoom)
+        containerView.addSubview(fresh)
+        NSLayoutConstraint.activate([
+            fresh.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
+            fresh.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
+            fresh.topAnchor.constraint(equalTo: containerView.topAnchor),
+            fresh.bottomAnchor.constraint(equalTo: containerView.bottomAnchor)
+        ])
+        webView = fresh
+    }
+
+    /// Replaces the active WKWebView with a brand-new instance so WebKit spawns a fresh
+    /// WebContent process (releasing any wedged E2EE Web Worker or IndexedDB lock) without
+    /// quitting the app or clearing persistent login/chat data.
+    func restartWebEngine(preserveCurrentURL: Bool = true) {
+        let currentZoom = webView?.pageZoom ?? 1.0
+        let targetURL: URL
+        if preserveCurrentURL,
+           let currentURL = webView?.url,
+           let host = currentURL.host?.lowercased(),
+           (host == "facebook.com" || host.hasSuffix(".facebook.com")),
+           currentURL.path.hasPrefix("/messages")
+        {
+            targetURL = currentURL
+        } else {
+            targetURL = Self.messengerURL
+        }
+
+        mountFreshWebView(pageZoom: currentZoom)
+        webView.load(URLRequest(url: targetURL))
     }
 
     // MARK: - Lifecycle & Connection Resilience
@@ -134,20 +193,14 @@ final class MessengerWebViewController: NSViewController,
     }
 
     @objc private func handleWillSleep(_ notification: Notification) {
-        sleepStartedAt = Date()
-        pendingWakeCheckTask?.cancel()
+        pendingHealthCheckTask?.cancel()
     }
 
     @objc private func handleDidWake(_ notification: Notification) {
-        let sleptDuration = sleepStartedAt.map { Date().timeIntervalSince($0) } ?? 0
-        sleepStartedAt = nil
-        consecutiveAutoReloads = 0
-
-        schedulePostTransitionHealthCheck(
-            delaySeconds: 3.5,
-            proactiveReloadIfIdle: sleptDuration >= Self.longSleepReloadThreshold,
-            reason: "systemWake"
-        )
+        consecutiveAutoRecoveries = 0
+        // Check health gently after Wi-Fi/DNS settle — never proactively reload a healthy
+        // E2EE session (interrupting live IndexedDB writes can wedge WebKit locks).
+        scheduleHealthCheck(delaySeconds: 4.0, forceRecoverOnFailure: false, reason: "systemWake")
     }
 
     private func handleNetworkStatusChange(isSatisfied: Bool) {
@@ -159,31 +212,25 @@ final class MessengerWebViewController: NSViewController,
             return
         }
 
-        if !isSatisfied {
-            needsReloadOnNetworkRecovery = true
-            return
-        }
+        guard isSatisfied else { return }
 
-        // Transitioned from offline -> online (or recovered after a failed load)
-        if !previouslySatisfied || needsReloadOnNetworkRecovery {
-            let forceReload = needsReloadOnNetworkRecovery
-            needsReloadOnNetworkRecovery = false
-            consecutiveAutoReloads = 0
-            schedulePostTransitionHealthCheck(
-                delaySeconds: 2.5,
-                proactiveReloadIfIdle: forceReload,
-                reason: "networkRecovered"
-            )
+        if hasPendingFailedNavigation {
+            hasPendingFailedNavigation = false
+            consecutiveAutoRecoveries = 0
+            scheduleHealthCheck(delaySeconds: 2.5, forceRecoverOnFailure: true, reason: "networkRecoveredAfterFail")
+        } else if !previouslySatisfied {
+            consecutiveAutoRecoveries = 0
+            scheduleHealthCheck(delaySeconds: 3.0, forceRecoverOnFailure: false, reason: "networkReconnected")
         }
     }
 
-    private func schedulePostTransitionHealthCheck(
+    private func scheduleHealthCheck(
         delaySeconds: Double,
-        proactiveReloadIfIdle: Bool,
+        forceRecoverOnFailure: Bool = false,
         reason: String
     ) {
-        pendingWakeCheckTask?.cancel()
-        pendingWakeCheckTask = Task { @MainActor [weak self] in
+        pendingHealthCheckTask?.cancel()
+        pendingHealthCheckTask = Task { @MainActor [weak self] in
             let nanos = UInt64(delaySeconds * 1_000_000_000)
             try? await Task.sleep(nanoseconds: nanos)
             guard !Task.isCancelled, let self, self.isNetworkSatisfied else { return }
@@ -192,8 +239,8 @@ final class MessengerWebViewController: NSViewController,
                 return
             }
 
-            if self.webView.url == nil {
-                self.loadMessenger()
+            if self.webView.url == nil || forceRecoverOnFailure {
+                self.attemptAutoRecovery(reason: reason, bypassCooldown: true)
                 return
             }
 
@@ -205,60 +252,54 @@ final class MessengerWebViewController: NSViewController,
                 let isHealthy = dict?["healthy"] as? Bool ?? true
                 let isTyping = dict?["typing"] as? Bool ?? false
 
-                if !isHealthy {
-                    self.attemptAutoReload(reason: "\(reason)-unhealthy", bypassCooldown: true)
-                } else if proactiveReloadIfIdle && !isTyping {
-                    self.attemptAutoReload(reason: "\(reason)-proactiveRefresh", bypassCooldown: true)
+                if !isHealthy && !isTyping {
+                    self.attemptAutoRecovery(reason: "\(reason)-unhealthy", bypassCooldown: true)
                 }
             } catch {
-                // Web content context unresponsive after sleep/network change
-                self.attemptAutoReload(reason: "\(reason)-jsUnresponsive", bypassCooldown: true)
+                self.attemptAutoRecovery(reason: "\(reason)-jsUnresponsive", bypassCooldown: true)
             }
         }
     }
 
-    private func attemptAutoReload(reason: String, bypassCooldown: Bool = false) {
+    private func attemptAutoRecovery(reason: String, bypassCooldown: Bool = false) {
         guard isNetworkSatisfied else {
-            needsReloadOnNetworkRecovery = true
+            hasPendingFailedNavigation = true
             return
         }
         guard popupControllers.isEmpty else {
-            NSLog("MacMessenger: Skipping auto-reload (%@) during active call popup.", reason)
+            NSLog("MacMessenger: Skipping auto-recovery (%@) during active call popup.", reason)
             return
         }
         guard !webView.isLoading else { return }
 
         let now = Date()
         if !bypassCooldown {
-            if now.timeIntervalSince(lastAutoReloadDate) < Self.minAutoReloadInterval {
+            if now.timeIntervalSince(lastAutoRecoveryDate) < Self.minAutoRecoveryInterval {
                 return
             }
-            if consecutiveAutoReloads >= Self.maxConsecutiveAutoReloads {
-                NSLog("MacMessenger: Auto-reload cap reached (%d) for reason: %@", consecutiveAutoReloads, reason)
+            if consecutiveAutoRecoveries >= Self.maxConsecutiveAutoRecoveries {
+                NSLog("MacMessenger: Auto-recovery cap reached (%d) for reason: %@", consecutiveAutoRecoveries, reason)
                 return
             }
         }
 
-        lastAutoReloadDate = now
-        consecutiveAutoReloads += 1
-        NSLog("MacMessenger: Auto-reloading (%@, attempt %d)...", reason, consecutiveAutoReloads)
-
-        if webView.url == nil {
-            loadMessenger()
-        } else {
-            webView.reload()
-        }
+        lastAutoRecoveryDate = now
+        consecutiveAutoRecoveries += 1
+        NSLog("MacMessenger: Restarting web engine (%@, attempt %d)...", reason, consecutiveAutoRecoveries)
+        restartWebEngine(preserveCurrentURL: true)
     }
 
     // MARK: - Public Actions
 
     func loadMessenger() {
-        consecutiveAutoReloads = 0
+        consecutiveAutoRecoveries = 0
+        hasPendingFailedNavigation = false
         webView.load(URLRequest(url: Self.messengerURL))
     }
 
     func reload() {
-        consecutiveAutoReloads = 0
+        consecutiveAutoRecoveries = 0
+        hasPendingFailedNavigation = false
         if webView.url == nil {
             loadMessenger()
         } else {
@@ -266,21 +307,28 @@ final class MessengerWebViewController: NSViewController,
         }
     }
 
-    /// Clears WebKit caches, IndexedDB, and service workers while preserving login cookies.
+    func manualRestartWebEngine() {
+        consecutiveAutoRecoveries = 0
+        hasPendingFailedNavigation = false
+        restartWebEngine(preserveCurrentURL: true)
+    }
+
+    /// Clears WebKit caches, IndexedDB, LocalStorage, and service workers while preserving login cookies.
     func clearCacheAndReload() {
         let cacheTypes: Set<String> = [
             WKWebsiteDataTypeDiskCache,
             WKWebsiteDataTypeMemoryCache,
             WKWebsiteDataTypeOfflineWebApplicationCache,
             WKWebsiteDataTypeIndexedDBDatabases,
+            WKWebsiteDataTypeLocalStorage,
             WKWebsiteDataTypeFetchCache,
             WKWebsiteDataTypeServiceWorkerRegistrations
         ]
         let store = webView.configuration.websiteDataStore
         store.removeData(ofTypes: cacheTypes, modifiedSince: .distantPast) { [weak self] in
             Task { @MainActor [weak self] in
-                NSLog("MacMessenger: Cleared cache & IndexedDB; reloading.")
-                self?.loadMessenger()
+                NSLog("MacMessenger: Cleared cache, IndexedDB, & LocalStorage; restarting web engine.")
+                self?.restartWebEngine(preserveCurrentURL: false)
             }
         }
     }
@@ -290,8 +338,8 @@ final class MessengerWebViewController: NSViewController,
         let store = webView.configuration.websiteDataStore
         store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) { [weak self] in
             Task { @MainActor [weak self] in
-                NSLog("MacMessenger: Reset all session data; reloading.")
-                self?.loadMessenger()
+                NSLog("MacMessenger: Reset all session data; restarting web engine.")
+                self?.restartWebEngine(preserveCurrentURL: false)
             }
         }
     }
@@ -356,13 +404,13 @@ final class MessengerWebViewController: NSViewController,
         case "messengerHealth":
             let status = payload["status"] as? String ?? ""
             if status == "healthy" {
-                consecutiveAutoReloads = 0
-                needsReloadOnNetworkRecovery = false
+                consecutiveAutoRecoveries = 0
+                hasPendingFailedNavigation = false
             } else if status == "error" {
                 let reason = payload["reason"] as? String ?? "unknown"
                 let isTyping = payload["typing"] as? Bool ?? false
                 if !isTyping {
-                    attemptAutoReload(reason: "domError-\(reason)")
+                    attemptAutoRecovery(reason: "domError-\(reason)")
                 }
             }
 
@@ -428,7 +476,7 @@ final class MessengerWebViewController: NSViewController,
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         NSLog("MacMessenger: WebKit content process terminated; recovering...")
-        attemptAutoReload(reason: "webContentProcessTerminated", bypassCooldown: true)
+        attemptAutoRecovery(reason: "webContentProcessTerminated", bypassCooldown: true)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -437,7 +485,7 @@ final class MessengerWebViewController: NSViewController,
             return
         }
         NSLog("MacMessenger: Provisional navigation failed: %@", error.localizedDescription)
-        needsReloadOnNetworkRecovery = true
+        hasPendingFailedNavigation = true
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -446,7 +494,7 @@ final class MessengerWebViewController: NSViewController,
             return
         }
         NSLog("MacMessenger: Navigation failed: %@", error.localizedDescription)
-        needsReloadOnNetworkRecovery = true
+        hasPendingFailedNavigation = true
     }
 
     func webView(

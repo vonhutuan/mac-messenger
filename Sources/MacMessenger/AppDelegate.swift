@@ -124,6 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let menu = NSMenu()
         menu.addItem(NSMenuItem(title: "Show / Hide Messenger", action: #selector(toggleWindowVisibility), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Reload", action: #selector(reloadPage), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Restart Web Engine", action: #selector(restartWebEngine), keyEquivalent: ""))
         menu.addItem(.separator())
 
         let cleanItem = NSMenuItem(title: "Hide Facebook Top Bar", action: #selector(toggleCleanMode), keyEquivalent: "")
@@ -178,6 +179,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let viewMenuItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
         viewMenu.addItem(NSMenuItem(title: "Reload", action: #selector(reloadPage), keyEquivalent: "r"))
+        let restartItem = NSMenuItem(title: "Restart Web Engine", action: #selector(restartWebEngine), keyEquivalent: "R")
+        restartItem.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(restartItem)
         viewMenu.addItem(NSMenuItem(title: "Go to Messages Home", action: #selector(goHome), keyEquivalent: "1"))
         viewMenu.addItem(.separator())
 
@@ -220,6 +224,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func reloadPage() {
         webViewController.reload()
+    }
+
+    @objc private func restartWebEngine() {
+        webViewController.manualRestartWebEngine()
     }
 
     @objc private func goHome() {
